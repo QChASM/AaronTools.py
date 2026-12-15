@@ -3451,6 +3451,26 @@ class Geometry:
 
         return np.linalg.eigh(I_CM)
 
+    def radius_of_gyration(self, targets=None):
+        """
+        :param targets: atoms to include in the calculation (default: all atoms)
+        
+        :returns: r_g
+        """
+        if targets is None:
+            targets = self.atoms
+        targets = self.find(targets)
+        
+        com = self.COM(targets=targets)
+        rg2 = 0
+        for t in targets:
+            dv = t.coords - com
+            rg2 += np.dot(dv, dv)
+        
+        rg2 /= len(targets)
+        
+        return np.sqrt(rg2)
+
     def LJ_energy(self, other=None, use_prev_params=False):
         """
         computes LJ energy using autodock parameters

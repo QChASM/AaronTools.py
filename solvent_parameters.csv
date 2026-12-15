@@ -1,0 +1,24 @@
+https://organicchemistrydata.org/solvents/ volume is computed from structures optimized at the AM1 level
+name,molecular weight (amu),density (g/ml),vdw volume (Ang^3),dielectric constant 
+acetic acid,60.052,1.0446,53.2637,6.20
+acetone,58.079,0.7845,60.6703,21.01
+acetonitrile,41.052,0.7857,43.7570,36.64 
+benzene,78.1118,0.8765,79.5636,2.28 
+1-butanol,74.12,0.8095,80.3119,17.8
+2-butanol,74.12,0.8063,80.3550;17.26
+t-butyl alcohol;74.12;0.7887;80.2617;12.5
+carbon tetrachloride;153.82;1.594;84.1085;2.24
+chlorobenzene;112.56;1.1058;93.8839;5.69
+chloroform;119.38;1.4788;69.4301;4.81
+cyclohexane;84.16;0.7739;92.8882;2.02
+1,2-dichloroethane;98.96;1.245;70.3266;10.42
+diethylene glycol;106.12;1.1197;97.7704;31.8
+diethyl ether;74.12;0.713;81.0894;4.267
+diglyme;134.17;0.943;130.0245;7.23
+1,2-dimethoxy-ethane;90.12;0.8637;90.1087;7.3
+DME;1,2-dimethoxy-ethane
+glyme;1,2-dimethoxy-ethane
+dimethyl-formamide;90.12;0.8637;72.2922;7.3
+DMF;dimethyl-formamide
+dimethyl sulfoxide;78.13;1.092;66.8219;47
+DMSO;dimethyl sulfoxide
