@@ -5417,64 +5417,134 @@ class FileReader:
         :param str f: file to be read
         :param bool qt:
         """
-        line = f.readline()
-        n = 1
-        def get_atoms(f, n, line):
-            rv = []
-            while line.split()[0] in {"ATOM", "TER", "ANISOU", "HETATM", "ROOT", "BRANCH", "ENDROOT", "ENDBRANCH", "ENDMDL"}:
-                endmdl = False
-                if line.split()[0].upper() in ("ATOM", "HETATM"):
-                    if qt==False:
-                        if line[76:78].strip() != "":
-                            element = line[76:78].strip()
-                        else:
-                            element = ''.join(i for i in line[12:16].strip() if not i.isdigit())
-                        atomtype = line[12:16].strip()
-                        charge = line[78:].strip()
-                    if qt==True:
-                        element = ''.join(i for i in line[12:16].strip() if not i.isdigit())
-                        atomtype = line[78:].strip()
-                        charge = line[66:76].strip()
-                    a = OniomAtom(element=element, coords=[line[30:38], line[38:46], line[46:54]], name=line[6:11].strip(), res=line[17:20].strip(), atomtype=atomtype, charge=charge)
-                    rv += [a]
-                elif line.startswith("ENDMDL"):
-                    endmdl = True
+        def _norm_serial(serial):
+            serial = serial.strip()
+            if not serial:
+                return None
+            try:
+                return str(int(serial))
+            except ValueError:
+                return serial
+
+        def _parse_conect_serials(raw_line):
+            rest = raw_line[6:]
+            if not rest.strip():
+                return []
+            fields = []
+            fixed_ok = True
+            for i in range(0, len(rest), 5):
+                chunk = rest[i : i + 5]
+                if not chunk.strip():
                     break
-                line = f.readline()
-                n += 1
-            return rv, n, endmdl
+                if (
+                    len(chunk) != 5
+                    or chunk[-1].isspace()
+                    or len(chunk.split()) != 1
+                ):
+                    fixed_ok = False
+                    break
+                fields.append(chunk.strip())
+            if fixed_ok and fields:
+                return fields
+            return rest.split()
+
+        current_atoms = []
+        current_serial_map = {}
+        current_model_num = None
         num_models = 0
-        while line != "":
-            if line.startswith("HEADER"):
-                self.name = line[62:66]
-            if line.startswith("EXPDTA"):
-                self.other["source"] = line[10:].strip()
-            elif line.startswith("MODEL"):
-                model_num = int(line.split()[1])
-                line = f.readline()
-                n += 1
-                if model_num == 1:
-                    self.atoms, n, endmdl = get_atoms(f, n, line)
-                elif model_num > 1:
-                    self.other["model_%s" % str(model_num)], n, endmdl = get_atoms(f, n, line)
-            elif line.startswith("ATOM") or line.startswith("HETATM"):
-                atoms, n, endmdl = get_atoms(f, n, line)
-                if endmdl == True:
-                    num_models+=1
-                    if num_models == 1:
-                        self.atoms = atoms
-                    elif num_models > 1:
-                        self.other["model_%s" % str(num_models)] = atoms
-                elif endmdl == False:
-                    self.atoms = atoms
-            elif line.startswith("CONECT"):
-                while line.startswith("CONECT"):
-                    for atom_num in line.split()[3:]:
-                        self.atoms[int(line.split()[1])-1].connected.add(self.atoms[int(atom_num)-1])
-                    line = f.readline()
-                    n += 1
-            line = f.readline()
-            n += 1
+        model_serial_maps = []
+
+        def _finalize_model():
+            nonlocal current_atoms, current_serial_map, current_model_num, num_models
+            if not current_atoms:
+                current_model_num = None
+                current_serial_map = {}
+                return
+            if current_model_num is not None:
+                model_id = current_model_num
+                num_models = max(num_models, model_id)
+            else:
+                num_models += 1
+                model_id = num_models
+            if model_id == 1:
+                self.atoms = current_atoms
+            elif model_id > 1:
+                self.other["model_%s" % str(model_id)] = current_atoms
+            model_serial_maps.append(current_serial_map)
+            current_atoms = []
+            current_serial_map = {}
+            current_model_num = None
+
+        for line in f:
+            raw = line.rstrip("\r\n")
+            if not raw.strip():
+                continue
+            rec = raw[:6].strip().upper()
+            if raw.startswith("HEADER"):
+                self.name = raw[62:66]
+            elif raw.startswith("EXPDTA"):
+                self.other["source"] = raw[10:].strip()
+            elif rec == "MODEL":
+                _finalize_model()
+                parts = raw[6:].split()
+                if parts:
+                    current_model_num = int(parts[0])
+            elif rec in ("ATOM", "HETATM"):
+                if not qt:
+                    if raw[76:78].strip() != "":
+                        element = raw[76:78].strip()
+                    else:
+                        element = "".join(
+                            i for i in raw[12:16].strip() if not i.isdigit()
+                        )
+                    atomtype = raw[12:16].strip()
+                    charge = raw[78:].strip()
+                else:
+                    element = "".join(
+                        i for i in raw[12:16].strip() if not i.isdigit()
+                    )
+                    atomtype = raw[78:].strip()
+                    charge = raw[66:76].strip()
+                serial_str = raw[6:11].strip()
+                a = OniomAtom(
+                    element=element,
+                    coords=[raw[30:38], raw[38:46], raw[46:54]],
+                    name=serial_str,
+                    res=raw[17:20].strip(),
+                    atomtype=atomtype,
+                    charge=charge,
+                )
+                current_atoms.append(a)
+                serial_key = _norm_serial(serial_str)
+                if serial_key is not None:
+                    current_serial_map[serial_key] = a
+            elif rec == "ENDMDL":
+                _finalize_model()
+            elif rec == "CONECT":
+                serials = _parse_conect_serials(raw)
+                if len(serials) < 2:
+                    continue
+                src_key = _norm_serial(serials[0])
+                if src_key is None:
+                    continue
+                target_maps = (
+                    [current_serial_map]
+                    if current_atoms
+                    else model_serial_maps
+                )
+                for serial_map in target_maps:
+                    src_atom = serial_map.get(src_key)
+                    if src_atom is None:
+                        continue
+                    for nbr_serial in serials[1:]:
+                        nbr_key = _norm_serial(nbr_serial)
+                        if nbr_key is None:
+                            continue
+                        nbr_atom = serial_map.get(nbr_key)
+                        if nbr_atom is not None and nbr_atom is not src_atom:
+                            src_atom.add_bond_to(nbr_atom)
+
+        _finalize_model()
         return
 
     def read_mmcif(self, f):

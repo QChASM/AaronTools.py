@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
+from io import StringIO
 import os
 import unittest
 
 import numpy as np
 from AaronTools.fileIO import FileReader, FileWriter
 from AaronTools.geometry import Geometry
+from AaronTools.oniomatoms import OniomAtom
 from AaronTools.test import TestWithTimer, prefix
 from AaronTools.theory import *
 
@@ -241,6 +243,137 @@ class TestFileIO(TestWithTimer):
                 self.assertEqual(line[17:20].strip(), test.atoms[n].res)
                 n += 1
             line = ref.readline()
+
+    def test_read_pdb_conect_ter_and_first_neighbor(self):
+        """read PDB CONECT records with TER serial gaps, negative serials, and continuation lines"""
+        pdb_text = (
+            "ATOM     -1  O   HOH Z  -1       9.000   0.000   0.000  1.00  0.00           O\n"
+            "TER\n"
+            "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N\n"
+            "ATOM      2  CA  ALA A   1       1.458   0.000   0.000  1.00  0.00           C\n"
+            "TER       3      ALA A   1\n"
+            "HETATM    4  C1  LIG B   2       5.000   0.000   0.000  1.00  0.00           C\n"
+            "HETATM    5  O1  LIG B   2       6.200   0.000   0.000  1.00  0.00           O\n"
+            "HETATM    6  O2  LIG B   2       5.000   1.200   0.000  1.00  0.00           O\n"
+            "CONECT    4    5\n"
+            "CONECT    4    6\n"
+            "CONECT    1    2\n"
+            "END\n"
+        )
+        fr = FileReader(("ter_gap.pdb", "pdb", StringIO(pdb_text)))
+        geom = Geometry(fr, refresh_connected=False)
+        by_serial = {a.name: a for a in geom.atoms}
+        self.assertEqual(set(by_serial.keys()), {"-1", "1", "2", "4", "5", "6"})
+        self.assertEqual(by_serial["-1"].connected, set())
+        self.assertEqual(by_serial["1"].connected, {by_serial["2"]})
+        self.assertEqual(by_serial["2"].connected, {by_serial["1"]})
+        self.assertEqual(by_serial["4"].connected, {by_serial["5"], by_serial["6"]})
+        self.assertEqual(by_serial["5"].connected, {by_serial["4"]})
+        self.assertEqual(by_serial["6"].connected, {by_serial["4"]})
+
+    def test_read_pdb_conect_fixed_width_and_roundtrip(self):
+        """read touching 5-digit CONECT columns, CRLF, edge cases, and >4-bond write_pdb round-trip"""
+        pdb_text = (
+            "HETATM10000  C1  LIG A   1       0.000   0.000   0.000  1.00  0.00           C\r\n"
+            "HETATM10001  O1  LIG A   1       1.200   0.000   0.000  1.00  0.00           O\r\n"
+            "HETATM10002  O2  LIG A   1      -1.200   0.000   0.000  1.00  0.00           O\r\n"
+            "HETATMA0000  N1  LIG A   2       5.000   0.000   0.000  1.00  0.00           N\r\n"
+            "HETATMA0001  H1  LIG A   2       6.000   0.000   0.000  1.00  0.00           H\r\n"
+            "CONECT100001000110002    010000               1ABC1234\r\n"
+            "CONECT1000199999\r\n"
+            "CONECT10002\r\n"
+            "CONECTA0000A0001\r\n"
+            "END\r\n"
+        )
+        fr = FileReader(("fixed.pdb", "pdb", StringIO(pdb_text)))
+        by_serial = {a.name: a for a in fr.atoms}
+        self.assertEqual(
+            by_serial["10000"].connected, {by_serial["10001"], by_serial["10002"]}
+        )
+        self.assertEqual(by_serial["10001"].connected, {by_serial["10000"]})
+        self.assertEqual(by_serial["10002"].connected, {by_serial["10000"]})
+        self.assertEqual(by_serial["A0000"].connected, {by_serial["A0001"]})
+        self.assertEqual(by_serial["A0001"].connected, {by_serial["A0000"]})
+
+        # 6-coordinate metal center write_pdb -> read_pdb round-trip (>4 bonds on one CONECT line)
+        octa = Geometry(
+            [
+                OniomAtom("Fe", [0.0, 0.0, 0.0], name="1", atomtype="Fe"),
+                OniomAtom("C", [1.9, 0.0, 0.0], name="2", atomtype="C"),
+                OniomAtom("C", [-1.9, 0.0, 0.0], name="3", atomtype="C"),
+                OniomAtom("C", [0.0, 1.9, 0.0], name="4", atomtype="C"),
+                OniomAtom("C", [0.0, -1.9, 0.0], name="5", atomtype="C"),
+                OniomAtom("C", [0.0, 0.0, 1.9], name="6", atomtype="C"),
+                OniomAtom("C", [0.0, 0.0, -1.9], name="7", atomtype="C"),
+            ],
+            name="octa",
+            refresh_connected=False,
+            refresh_ranks=False,
+        )
+        for lig in octa.atoms[1:]:
+            octa.atoms[0].add_bond_to(lig)
+        pdb_out = FileWriter.write_pdb(octa, append=False, outfile=False)
+        fr_rt = FileReader(("octa.pdb", "pdb", StringIO(pdb_out)))
+        self.assertEqual(len(fr_rt.atoms), 7)
+        self.assertEqual(fr_rt.atoms[0].connected, set(fr_rt.atoms[1:]))
+        for lig in fr_rt.atoms[1:]:
+            self.assertEqual(lig.connected, {fr_rt.atoms[0]})
+
+    def test_read_pdb_conect_multimodel(self):
+        """read PDB CONECT records across multiple MODEL/ENDMDL blocks with TER gaps"""
+        shared_serial_pdb = (
+            "MODEL        1\n"
+            "REMARK pose 1\n"
+            "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N\n"
+            "TER       2      ALA A   1\n"
+            "HETATM    3  C1  LIG B   2       5.000   0.000   0.000  1.00  0.00           C\n"
+            "HETATM    4  O1  LIG B   2       6.200   0.000   0.000  1.00  0.00           O\n"
+            "ENDMDL\n"
+            "MODEL        2\n"
+            "REMARK pose 2\n"
+            "ATOM      1  N   ALA A   1       0.100   0.000   0.000  1.00  0.00           N\n"
+            "TER       2      ALA A   1\n"
+            "HETATM    3  C1  LIG B   2       5.100   0.000   0.000  1.00  0.00           C\n"
+            "HETATM    4  O1  LIG B   2       6.300   0.000   0.000  1.00  0.00           O\n"
+            "ENDMDL\n"
+            "CONECT    3    4\n"
+            "END\n"
+        )
+        fr = FileReader(("multi_shared.pdb", "pdb", StringIO(shared_serial_pdb)))
+        m1 = {a.name: a for a in fr.atoms}
+        m2 = {a.name: a for a in fr.other["model_2"]}
+        self.assertEqual(m1["3"].connected, {m1["4"]})
+        self.assertEqual(m1["4"].connected, {m1["3"]})
+        self.assertEqual(m2["3"].connected, {m2["4"]})
+        self.assertEqual(m2["4"].connected, {m2["3"]})
+        self.assertTrue(set(fr.atoms).isdisjoint(set(fr.other["model_2"])))
+
+        continuous_serial_pdb = (
+            "MODEL        1\n"
+            "ATOM      1  N   ALA A   1       0.000   0.000   0.000  1.00  0.00           N\n"
+            "TER       2      ALA A   1\n"
+            "HETATM    3  C1  LIG B   2       5.000   0.000   0.000  1.00  0.00           C\n"
+            "HETATM    4  O1  LIG B   2       6.200   0.000   0.000  1.00  0.00           O\n"
+            "ENDMDL\n"
+            "MODEL        2\n"
+            "ATOM      6  N   ALA A   1       0.100   0.000   0.000  1.00  0.00           N\n"
+            "TER       7      ALA A   1\n"
+            "HETATM    8  C1  LIG B   2       5.100   0.000   0.000  1.00  0.00           C\n"
+            "HETATM    9  O1  LIG B   2       6.300   0.000   0.000  1.00  0.00           O\n"
+            "ENDMDL\n"
+            "CONECT    3    4\n"
+            "CONECT    8    9\n"
+            "END\n"
+        )
+        fr2 = FileReader(("multi_cont.pdb", "pdb", StringIO(continuous_serial_pdb)))
+        c1 = {a.name: a for a in fr2.atoms}
+        c2 = {a.name: a for a in fr2.other["model_2"]}
+        self.assertEqual(c1["3"].connected, {c1["4"]})
+        self.assertEqual(c1["4"].connected, {c1["3"]})
+        self.assertEqual(c2["8"].connected, {c2["9"]})
+        self.assertEqual(c2["9"].connected, {c2["8"]})
+        self.assertEqual(c1["1"].connected, set())
+        self.assertEqual(c2["6"].connected, set())
 
     def test_write_com(self):
         """write gaussian input file"""
